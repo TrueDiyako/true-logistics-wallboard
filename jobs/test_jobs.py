@@ -616,6 +616,82 @@ def test_week_notes_for_clicking_a_column():
     assert w["2026-W40"]["notes"][0]["closeout"] is None                                  # before the skill: no verdict
     assert w["2026-W40"]["notes"][0]["customer"] == "Matas" and w["2026-W40"]["notes"][0]["po"] == "1280686"
 
+def test_production_counts_reservations_whatever_the_warehouse_status():
+    # real (1 Dec 2026): Real Food TR-44 has status "Landskrona Warehouse" and 1,638 cases of 6404 reserved
+    import production
+    seen = {}
+    orig = production.build
+    production.build = lambda plan, res, today, *a, **k: seen.setdefault("res", res) and {}
+    O = lambda oid, num, state, cust="1308": {"order_id": oid, "number": num, "name": "TR-44", "customer_id": cust,
+                                               "state": state, "start_date": "2026-12-16 07:00:00",
+                                               "deadline_date": "2026-12-16 15:00:00", "delete_dt": None, "locked": "0"}
+    orders = [O("1", "1023386", "Landskrona Warehouse"), O("2", "1023547", "Hannover Warehouse", "1484"),
+              O("3", "1023099", "Shipped"), O("4", "1023658", "Not ready for warehouse", "1692")]
+    lines = {"1": [{"name": "6404", "unit_order_reserved_f": "1638"}], "2": [{"name": "6003.1", "unit_order_reserved_f": "140"}],
+             "3": [{"name": "6404", "unit_order_reserved_f": "50"}], "4": [{"name": "6207", "unit_order_reserved_f": "3780"}]}
+    class TL(FakeTL):
+        def list_orders(self, f): return [dict(o) for o in orders] if f.get("locked") == "=0" else []
+        def module(self, m, oid): return lines.get(oid, [])
+    try:
+        live.main(tl=TL(), econ=FakeEcon(), graph=object(), dachser=FakeDachser(), today=dt.date(2026, 12, 1),
+                  plan_source=__import__("test_production").plan_xlsx, weclapp=__import__("test_weclapp").FakeWeclapp([]),
+                  drive=__import__("test_skill_usage").FakeDrive([]))
+    finally:
+        production.build = orig
+    got = {(r["order"], r["sku"]): r["cases"] for r in seen["res"]}
+    assert got[("1023386", "6404")] == 1638            # Landskrona Warehouse: counted
+    assert got[("1023547", "6003.1")] == 140           # Hannover Warehouse: counted
+    assert got[("1023658", "6207")] == 3780
+    assert ("1023099", "6404") not in got              # shipped: not counted
+
+def test_warehouse_statuses_are_ready_and_tagged():
+    # real statuses (1 Dec 2026): "Landskrona Warehouse" (Real Food TR-44), "Hannover Warehouse" (Camps Food IOR8617)
+    assert live.column_of("Landskrona Warehouse") == "Ready for warehouse" and live.warehouse_of("Landskrona Warehouse") == "Landskrona"
+    assert live.column_of("Hannover Warehouse") == "Ready for warehouse" and live.warehouse_of("Hannover Warehouse") == "Hannover"
+    assert live.column_of("Pakning") == live.NOT_READY and live.warehouse_of("Pakning") == ""
+    O = lambda num, state, start, cust="1308": {"order_id": num, "number": num, "name": "PO" + num, "customer_id": cust,
+                                                 "state": state, "start_date": start + " 07:00:00", "deadline_date": start + " 15:00:00"}
+    orders = [O("1023386", "Landskrona Warehouse", "2026-12-02"), O("1023564", "Hannover Warehouse", "2026-12-03", "1484"),
+              O("1023658", "Not ready for warehouse", "2026-12-02", "1692")]
+    board = {c["status"]: c["orders"] for c in live.build_status_board(orders, {}, dt.date(2026, 12, 1))}
+    ready = {r["order"]: r["warehouse"] for r in board["Ready for warehouse"]}
+    assert ready == {"1023386": "Landskrona", "1023564": "Hannover"}
+    due = live.build_due_not_ready(orders, {}, dt.date(2026, 12, 1))
+    assert [r["order"] for r in due] == ["1023658"] and due[0]["warehouse"] == ""      # with Dachser = ready: not listed
+
+def test_landskrona_orders_use_the_landskrona_key_once_it_is_set():
+    import dachser_notes as dn, urllib.parse as up
+    used = []
+    def fake(req, timeout=60):
+        used.append(req.headers["X-api-key"])
+        raise urllib.error.HTTPError(req.full_url, 422, "x", {}, io.BytesIO(b"{}"))
+    O = lambda num, state: {"order_id": num, "number": num, "name": "TR-44", "customer_id": "1308", "state": state, "locked": "0",
+                            "start_date": "2026-12-02 07:00:00", "deadline_date": "2026-12-02 15:00:00", "delete_dt": None}
+    class TL:
+        def module(self, m, oid): return [{"unit_order_reserved_f": "10"}]
+    orig = dn.urllib.request.urlopen, dn.time.sleep, dn.DACHSER_NOTES_KEY, dn.DACHSER_STATUS_KEY, dn.DACHSER_LANDSKRONA_KEY
+    dn.urllib.request.urlopen, dn.time.sleep = fake, (lambda s: None)
+    dn.DACHSER_NOTES_KEY, dn.DACHSER_STATUS_KEY = "HANNOVER", "HSTATUS"
+    try:
+        dn.DACHSER_LANDSKRONA_KEY = ""
+        rows, _ = dn.check(TL(), [O("1", "Landskrona Warehouse")], {}, dt.date(2026, 12, 1))
+        assert used == ["HANNOVER"] and rows[0]["warehouse"] == "Landskrona"         # no Landskrona key yet: Hannover
+        used.clear(); dn.DACHSER_LANDSKRONA_KEY = "LANDSKRONA"
+        rows, _ = dn.check(TL(), [O("1", "Landskrona Warehouse"), O("2", "Not ready for warehouse")], {}, dt.date(2026, 12, 1))
+        assert used == ["LANDSKRONA", "HANNOVER"]
+    finally:
+        dn.urllib.request.urlopen, dn.time.sleep, dn.DACHSER_NOTES_KEY, dn.DACHSER_STATUS_KEY, dn.DACHSER_LANDSKRONA_KEY = orig
+
+def test_landskrona_track_and_trace_account():
+    orig_env = dict(live.os.environ)
+    for var in [v for v in live.os.environ if v.startswith("DACHSER_TT_") or v.startswith("DACHSER_API_KEY")]:
+        del live.os.environ[var]
+    live.os.environ["DACHSER_TT_47706003"] = "LKEY"
+    try:
+        assert ("47706003", "LKEY") in live._dachser_keys()
+    finally:
+        live.os.environ.clear(); live.os.environ.update(orig_env)
+
 def test_cph_now_is_naive_local():
     n = common.cph_now()
     assert n.tzinfo is None

@@ -24,6 +24,10 @@ import urllib.request
 DACHSER_BASE = "https://api-gateway.dachser.com"
 DACHSER_NOTES_KEY = os.environ.get("DACHSER_NOTES_KEY", "").strip()
 DACHSER_STATUS_KEY = os.environ.get("DACHSER_STATUS_KEY", "").strip()
+# Landskrona (Sweden, customer no. 47706003): one key for delivery notes + delivery-order status.
+# Orders with the TraceLink status "Landskrona Warehouse" are checked there once the key is set.
+DACHSER_LANDSKRONA_KEY = os.environ.get("DACHSER_LANDSKRONA_KEY", "").strip()
+_WAREHOUSE = {"w": "Hannover"}     # which warehouse the current order is checked against
 GMBH_CUSTOMER = "1364"
 INTERNAL_SKIP = {"0", "2", "1128", "1129", "3019"}       # internal customers (GmbH 1364 is checked)
 MATCH_DAYS = 3
@@ -52,7 +56,10 @@ class NoAnswer(Exception):
 
 
 def dachser(path, ref):
-    key = DACHSER_NOTES_KEY if path.endswith("deliverynotes") else DACHSER_STATUS_KEY
+    if _WAREHOUSE["w"] == "Landskrona" and DACHSER_LANDSKRONA_KEY:
+        key = DACHSER_LANDSKRONA_KEY
+    else:
+        key = DACHSER_NOTES_KEY if path.endswith("deliverynotes") else DACHSER_STATUS_KEY
     req = urllib.request.Request(f"{DACHSER_BASE}{path}?{urllib.parse.urlencode({'reference-number1': ref})}",
                                  headers={"X-API-Key": key, "Accept": "application/json"})
     last = None
@@ -131,7 +138,7 @@ def check(tl, orders, names=None, today=None):
                "tracelink_state": o.get("state", ""), "start": str(o.get("start_date", ""))[:10],
                "delivery": str(o.get("deadline_date", ""))[:10], "reserved_cases": 0,
                "dachser_ref": "", "dachser_order": "", "dachser_delivery": "", "dachser_status": "",
-               "status_since": "", "delivery_note": "", "flag": ""}
+               "status_since": "", "delivery_note": "", "flag": "", "warehouse": ""}
         refs = refs_of(o)
         reserved = sum(float(g.get("unit_order_reserved_f") or 0) for g in tl.module("genobj", o["order_id"]))
         row["reserved_cases"] = round(reserved)
@@ -142,6 +149,9 @@ def check(tl, orders, names=None, today=None):
         elif row["start"] and row["start"] > horizon:
             row["flag"] = f"starts after {horizon} - not checked yet"
         else:
+            _WAREHOUSE["w"] = "Landskrona" if str(o.get("state", "")).strip().lower() == "landskrona warehouse" \
+                else "Hannover"
+            row["warehouse"] = _WAREHOUSE["w"]
             try:
                 m = match(o, refs, calls)
             except NoAnswer as e:
@@ -185,6 +195,7 @@ def build(tl, orders, names, now_utc=None, today=None):
         hits.append({"order": r["order"], "customer": r["customer"], "po": r["dachser_ref"],
                      "reserved_cases": r["reserved_cases"], "note": r["delivery_note"],
                      "dachser_status": r["dachser_status"], "check_by_hand": r["flag"].startswith("PO on"),
+                     "warehouse": r.get("warehouse", ""),
                      "note_days": (now_utc.date() - note.date()).days if note else None})
     hits.sort(key=lambda h: h["note"] or "9")
     return {"connected": True, "count": len(hits), "orders": hits, "checked": sum(1 for r in rows if r["dachser_ref"]

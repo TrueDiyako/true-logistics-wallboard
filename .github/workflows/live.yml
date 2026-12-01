@@ -20,6 +20,8 @@ jobs:
       DACHSER_TT_72695099: ${{ secrets.DACHSER_TT_72695099 }}
       DACHSER_TT_47133021: ${{ secrets.DACHSER_TT_47133021 }}
       DACHSER_TT_47222882: ${{ secrets.DACHSER_TT_47222882 }}
+      DACHSER_TT_47706003: ${{ secrets.DACHSER_TT_47706003 }}  # Landskrona Track & Trace (applied 1 Dec 2026)
+      DACHSER_LANDSKRONA_KEY: ${{ secrets.DACHSER_LANDSKRONA_KEY }}  # Landskrona delivery notes + order status
       DACHSER_API_KEY: ${{ secrets.DACHSER_API_KEY }}          # Hannover login
       DACHSER_API_KEY_DK: ${{ secrets.DACHSER_API_KEY_DK }}    # Denmark login(s) - optional
       DACHSER_API_KEY_DK2: ${{ secrets.DACHSER_API_KEY_DK2 }}

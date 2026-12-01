@@ -175,3 +175,9 @@ header .title { flex: 0 1 auto; white-space: nowrap; }
 .chartbox { flex: 1; min-height: 0; width: 100%; display: flex; }
 .chartbox .chart { flex: 1; height: 100%; }
 .chart .seglabel.side { font-size: 18px; }
+
+/* warehouse tag: Landskrona / Hannover */
+.whtag { display: inline-block; font-size: .72em; font-weight: 700; padding: .05em .5em; border-radius: .8em;
+  vertical-align: middle; margin-left: .3em; letter-spacing: .02em; }
+.whtag.lsk { background: #DCE6EE; color: #2F5873; }
+.whtag.han { background: #EFE3D2; color: #7A5524; }

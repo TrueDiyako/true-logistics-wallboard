@@ -229,3 +229,11 @@ the red and green parts (beside the bar when a part is too thin). The chart draw
 actual shape (StackedTotals fill). Clicking a column opens that week's credit notes (nightly week_notes:
 credit note, date, customer, customer order, TraceLink order, and from week 41 "used"/"not used").
 The top bar shows the ISO week ("WK46") before the date on every page.
+
+## Dachser warehouses: Landskrona and Hannover (1 Dec 2026)
+TraceLink statuses "Landskrona Warehouse" / "Hannover Warehouse" count as "Ready for warehouse"
+(column_of) and carry a warehouse tag (warehouse_of) on Order status, Biggest orders and the
+"Picked by Dachser" panel. Production counts reservations on every open, unshipped order whatever its
+status. Landskrona = Dachser customer no. 47706003: secrets DACHSER_TT_47706003 (Track & Trace) and
+DACHSER_LANDSKRONA_KEY (delivery notes + delivery-order status; orders with status "Landskrona
+Warehouse" are checked there, until the key is set they are checked against Hannover).

@@ -31,7 +31,8 @@ import response_time_extract as rx
 # Track & Trace: one key per Dachser customer number (login). Secrets DACHSER_TT_<customer no.>;
 # the older DACHSER_API_KEY / _DK / _DK2 / _DK3 secrets still work (customer number unknown).
 DACHSER_ACCOUNTS = {"47379200": "Hannover (Dachser-run warehouse)", "72695099": "Denmark - TRUE. APS, Glostrup",
-                    "47133021": "Denmark", "47222882": "Denmark"}
+                    "47133021": "Denmark", "47222882": "Denmark",
+                    "47706003": "Landskrona (Dachser warehouse, Sweden)"}   # key applied for 1 Dec 2026
 
 
 def _dachser_keys():
@@ -79,10 +80,21 @@ COLUMNS = [NOT_READY, "Partially ready for warehouse", "Ready for warehouse",
 NOT_READY_ALIASES = {"not ready for warehouse", "pakning", "-- none --", "-- ingen --", ""}
 
 
+# 3PL warehouse statuses (TraceLink): the order is with Dachser - shown as "Ready for warehouse",
+# tagged with the warehouse (decided 1 Dec 2026)
+WAREHOUSE_STATES = {"landskrona warehouse": "Landskrona", "hannover warehouse": "Hannover"}
+
+
+def warehouse_of(state):
+    return WAREHOUSE_STATES.get((state or "").strip().lower(), "")
+
+
 def column_of(state):
     s = (state or "").strip()
     if s.lower() in NOT_READY_ALIASES:
         return NOT_READY
+    if s.lower() in WAREHOUSE_STATES:
+        return "Ready for warehouse"
     if s == "Shipped":
         return "Shipped - not closed"
     return s if s in COLUMNS else None
@@ -250,7 +262,7 @@ def build_status_board(open_orders, names, today):
             continue
         board[col].append({"customer": names.get(str(o["customer_id"]), ""),
                            "order": o["number"], "po": (o.get("name") or "").strip(),
-                           "start": start.isoformat(),
+                           "start": start.isoformat(), "warehouse": warehouse_of(o["state"]),
                            "overdue": col != "Shipped - not closed" and start < today})
     for c in board:
         board[c].sort(key=lambda x: (not x["overdue"], x["start"], x["customer"]))
@@ -285,7 +297,7 @@ def build_biggest(open_orders, names, values, genobj_of, dachser, today):
                     "transport_account": getattr(dachser, "found_by", {}).get(str(o["number"]), ""),
                     "collection": getattr(dachser, "collection", {}).get(str(o["number"]), ""),
                     "book_now": BOOKING_WARNING and transport == "not booked" and due,
-                    "status": column_of(o["state"]) or o["state"]})
+                    "status": column_of(o["state"]) or o["state"], "warehouse": warehouse_of(o["state"])})
     return out
 
 
@@ -309,7 +321,8 @@ def build_due_not_ready(open_orders, names, today):
             continue
         due.append({"customer": names.get(str(o["customer_id"]), ""), "order": o["number"],
                     "po": (o.get("name") or "").strip(), "start": start.isoformat(),
-                    "status": col, "overdue": start < today, "days_late": max(0, (today - start).days)})
+                    "status": col, "warehouse": warehouse_of(o["state"]),
+                    "overdue": start < today, "days_late": max(0, (today - start).days)})
     due.sort(key=lambda x: x["start"])
     return due
 
@@ -398,7 +411,9 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
     def plan():
         res = []
         for o in open_orders:
-            if column_of(o["state"]) in (None, "Shipped - not closed"):
+            # every open order that hasn't shipped counts, whatever its status: a new warehouse
+            # status (1 Dec 2026: "Landskrona Warehouse") must not make its reservations disappear
+            if column_of(o["state"]) == "Shipped - not closed":
                 continue
             for g in genobj_of(o["order_id"]):
                 q = ox.fnum(g.get("unit_order_reserved_f"))

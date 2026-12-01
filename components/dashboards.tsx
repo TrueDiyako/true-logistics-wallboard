@@ -37,6 +37,12 @@ function Missing() {
   return <div className="missing">Waiting for first data run</div>;
 }
 
+// which Dachser 3PL warehouse an order is with (TraceLink status "Landskrona/Hannover Warehouse")
+function WhTag({ w }: { w?: string }) {
+  if (!w) return null;
+  return <span className={"whtag " + (w === "Landskrona" ? "lsk" : "han")}>{w}</span>;
+}
+
 function Headlines({ items }: { items: { label: string; value: string; color?: string; onClick?: () => void }[] }) {
   return (
     <div className="headlines">
@@ -347,7 +353,7 @@ const dachserPickPanel: PanelFn = ({ live }) => {
     <Panel title={title} compact badge={String(p.count)} badgeBad={p.count > 0} note={"all customers · checked every 30 min" + (p.no_answer ? ` · ${p.no_answer} not answered by Dachser, retried next run` : "")}>
       <List rows={p.orders} max={6} empty="TraceLink is up to date with Dachser"
             render={(r) => (<><span className="grow"><b>{r.customer}</b>
-                                <span className="sub">PO {r.po} · order {r.order} · {fmtNum(r.reserved_cases)} cs</span></span>
+                                <span className="sub">PO {r.po} · order {r.order} · {fmtNum(r.reserved_cases)} cs <WhTag w={r.warehouse} /></span></span>
                               <span className={(r.note_days ?? 0) >= 1 || r.check_by_hand ? "bad" : "warn"}>
                                 {r.check_by_hand ? "check PO" : r.note_days == null ? "" : r.note_days === 0 ? "today" : `${r.note_days} d`}</span></>)} />
     </Panel>
@@ -367,7 +373,7 @@ const statusBoard: PanelFn = ({ live }) => {
             {col.orders.slice(0, 14).map((o: any, i: number) => (
               <div className={"card" + (o.overdue ? " overdue" : "") + (col.status === "Shipped - not closed" ? " shipped" : "")} key={i}>
                 <div className="cardtop"><span className="grow">{o.customer}</span><span>{o.order}</span></div>
-                <div className="cardpo">{o.po || "–"}</div>
+                <div className="cardpo">{o.po || "–"} <WhTag w={o.warehouse} /></div>
               </div>
             ))}
             {col.orders.length > 14 && <div className="more">+ {col.orders.length - 14} more</div>}
@@ -443,7 +449,7 @@ const biggest: PanelFn = ({ live }) => {
                 <td className="one">{r.customer}</td><td>{r.order}</td><td className="po one">{r.po}</td><td>{day(r.start)}</td>
                 <td>{r.delivery ? day(r.delivery) : "–"}</td>
                 <td className="num">{dkk(r.revenue_dkk)}</td><td className="num">{pct(r.pick_rate_pct)}</td>
-                <td className="one">{r.status}</td>
+                <td className="one">{r.status} <WhTag w={r.warehouse} /></td>
                 <td className={(r.book_now ? "bad" : cls) + " one"}>{r.book_now ? "Book now"
                   : r.transport === "booked" && r.collection ? `Booked · collection ${fmtDayMonth(r.collection)}` : label}</td>
               </tr>
