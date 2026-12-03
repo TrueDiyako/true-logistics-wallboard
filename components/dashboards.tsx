@@ -386,7 +386,7 @@ const statusBoard: PanelFn = ({ live }) => {
 
 // ---------------- dashboard 3: order pipeline (replaces the status board, 3 Dec 2026) ----------------
 // Four stages from TraceLink -> Dachser -> e-conomic (jobs/pipeline.py). Red = TraceLink pick and
-// Dachser delivery note differ; ⚠ = closed but the invoice differs or has cost price 0; green = invoice
+// Dachser delivery note differ; ⚠ = closed but the invoice differs or a line has price 0; green = invoice
 // just needs sending. Problems sort first; the TV has no hover, so the reason is printed on the card.
 const PIPE_SHOW = 13;
 const pipelineBoard: PanelFn = (data) => {
