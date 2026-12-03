@@ -9,6 +9,7 @@ Writes Redis key lk:live:
   production     dashboard 5: this week's production plan and what it covers
   weclapp        dashboard 2: weclapp orders (from 6 Oct) with no TraceLink order
   dachser_pick   dashboard 2: picked by Dachser (delivery note) but not picked in TraceLink
+  pipeline       dashboard 3: open orders by stage (TraceLink -> Dachser -> e-conomic), see pipeline.py
 """
 import datetime as dt
 import json
@@ -23,6 +24,7 @@ import common
 import credit_notes_extract as cx
 import otif_extract as ox
 import dachser_notes
+import pipeline
 import production
 import skill_usage
 import weclapp_check
@@ -405,6 +407,18 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
                 return prev
         return dachser_notes.build(tl, orders, names, today=today)
     payload["dachser_pick"] = h.section("Dachser delivery notes", dachser_pick)
+
+    # Order pipeline (dashboard 3): ~2-4 Dachser calls per open order, so like the delivery-note
+    # check it runs every DACHSER_EVERY_MIN minutes and the runs in between reuse the last result
+    def order_pipeline():
+        prev = (common.redis_get("lk:live") or {}).get("pipeline")
+        if prev and prev.get("checked_at") and not force_dachser:
+            age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(prev["checked_at"])).total_seconds()
+            if age < (DACHSER_EVERY_MIN - 10) * 60:
+                return prev
+        return pipeline.build(tl, econ, orders, names, genobj_of, econ_collection)
+    if orders:
+        payload["pipeline"] = h.section("order pipeline", order_pipeline)
     payload["weclapp"] = h.section("weclapp vs TraceLink", weclapp_check.build,
                                    weclapp or weclapp_check.Weclapp(), tl, today)
 
@@ -438,7 +452,7 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
     payload = {k: v for k, v in payload.items() if v is not None}
     common.keep_previous(payload, "lk:live",
                          ["status_board", "biggest", "biggest_summary", "due_not_ready", "emails_waiting", "production",
-                          "weclapp", "ai_adoption", "dachser_pick"])
+                          "weclapp", "ai_adoption", "dachser_pick", "pipeline"])
     payload["dachser_tracking"] = dachser.status
     payload["dachser_accounts"] = [k["customer"] or "unnamed key" for k in getattr(dachser, "keys", []) if k.get("ok")]
     payload["dachser_no_answer"] = getattr(dachser, "no_answer", 0)
