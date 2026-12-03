@@ -181,3 +181,16 @@ header .title { flex: 0 1 auto; white-space: nowrap; }
   vertical-align: middle; margin-left: .3em; letter-spacing: .02em; }
 .whtag.lsk { background: #DCE6EE; color: #2F5873; }
 .whtag.han { background: #EFE3D2; color: #7A5524; }
+
+/* dashboard 3: order pipeline */
+.board.pipe { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pipecol { border-top: .5vh solid var(--border); }
+.pipecol.s2 { border-top-color: #C9B5DD; } .pipecol.s3 { border-top-color: var(--good); }
+.card.f-red { background: var(--overdue-bg); border-color: #E2B9A1; color: var(--overdue-ink); }
+.card.f-red .cardpo { color: #9A5A40; }
+.card.f-alert { border-left: .35vw solid var(--warn); }
+.card.f-green { background: #E3E8D2; border-color: #B8C39A; color: #3F4A1C; }
+.card.f-green .cardpo { color: #5E6B2E; }
+.alertsign { color: var(--warn); }
+.cardwhy { font-size: .75rem; line-height: 1.25; margin-top: .2vh; overflow: hidden; display: -webkit-box;
+           -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
