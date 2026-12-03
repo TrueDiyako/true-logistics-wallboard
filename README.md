@@ -6,7 +6,7 @@ A rotating TV wallboard (5 minutes per dashboard) that updates itself:
 |---|-----------|------|---------|
 | 1 | How are we doing: OTIF, short picks, response time, credit notes | TraceLink, Outlook (Graph), e-conomic | nightly |
 | 2 | What needs doing now: waiting emails, due-not-ready, credits to check, best/worst customers | all | hourly (customers/credits nightly) |
-| 3 | Open orders by status | TraceLink + e-conomic names | hourly |
+| 3 | Order pipeline: registered → delivery order → out for delivery → delivered / ready for invoicing, with pick, delivery-note and invoice checks (jobs/pipeline.py) | TraceLink, Dachser (Hannover + Landskrona), e-conomic drafts | every DACHSER_EVERY_MIN minutes |
 | 4 | Biggest open orders by revenue | TraceLink, e-conomic, Dachser | hourly |
 | 5 | Production plan: this week on Laudenberg and Bossar, and which orders it covers | Drive plan, TraceLink | hourly |
 

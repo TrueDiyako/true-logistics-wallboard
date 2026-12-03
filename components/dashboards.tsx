@@ -384,6 +384,42 @@ const statusBoard: PanelFn = ({ live }) => {
   );
 };
 
+// ---------------- dashboard 3: order pipeline (replaces the status board, 3 Dec 2026) ----------------
+// Four stages from TraceLink -> Dachser -> e-conomic (jobs/pipeline.py). Red = TraceLink pick and
+// Dachser delivery note differ; ⚠ = closed but the invoice differs or has cost price 0; green = invoice
+// just needs sending. Problems sort first; the TV has no hover, so the reason is printed on the card.
+const PIPE_SHOW = 13;
+const pipelineBoard: PanelFn = (data) => {
+  const pl = data.live?.pipeline;
+  if (!pl) return statusBoard(data);                    // first run not done yet: the old board
+  const cols: any[] = pl.columns || [];
+  const red = cols.reduce((n, c) => n + (c.red || 0), 0);
+  const last = cols[3] || { green: 0, alert: 0 };
+  return (
+    <Panel title="Order pipeline"
+           note={`${red} not picked like the delivery note · ${last.alert} invoices to check · ${last.green} ready to send`}>
+      <div className="board pipe">
+        {cols.map((col: any, ci: number) => (
+          <div className={"boardcol pipecol s" + ci} key={col.stage}>
+            <h3>{col.stage} <span>{col.orders.length}</span></h3>
+            {col.orders.slice(0, PIPE_SHOW).map((o: any) => (
+              <div className={"card" + (o.flag ? " f-" + o.flag : "")} key={o.order}>
+                <div className="cardtop">
+                  <span className="grow">{o.customer || "–"}</span>
+                  <span>{o.flag === "alert" && <b className="alertsign">⚠ </b>}{o.order}</span>
+                </div>
+                <div className="cardpo">{o.po || "–"} <WhTag w={o.warehouse} /></div>
+                {o.flag && o.why && <div className="cardwhy">{o.why}</div>}
+              </div>
+            ))}
+            {col.orders.length > PIPE_SHOW && <div className="more">+ {col.orders.length - PIPE_SHOW} more</div>}
+          </div>
+        ))}
+      </div>
+    </Panel>
+  );
+};
+
 // ---------------- dashboard 4: biggest open orders ----------------
 const TRANSPORT: Record<string, [string, string]> = {
   "delivered": ["Delivered", "good"], "in transit": ["In transit", "good"], "booked": ["Booked", "good"],
@@ -563,8 +599,8 @@ export const DASHBOARDS: Dashboard[] = [
     layout: `"emails due weclapp" "emails credits dachser"`, columns: "1.1fr 1.35fr 0.95fr", rows: "1fr 1fr",
     panels: { emails: emailsPanel, due: duePanel, credits: creditsCheckPanel, weclapp: weclappPanel,
               dachser: dachserPickPanel } },
-  { id: "status", tab: "Order status", title: "Open orders by status", seconds: 300,
-    layout: `"board"`, columns: "1fr", rows: "1fr", panels: { board: statusBoard } },
+  { id: "status", tab: "Order pipeline", title: "Order pipeline", seconds: 300,
+    layout: `"board"`, columns: "1fr", rows: "1fr", panels: { board: pipelineBoard } },
   { id: "biggest", tab: "Biggest orders", title: "Biggest open orders", seconds: 300,
     layout: `"big"`, columns: "1fr", rows: "1fr", panels: { big: biggest } },
   { id: "production", tab: "Production", title: "Production plan", seconds: 300,
