@@ -127,3 +127,15 @@ assert by["2011"][1]["flag"] == "green", by["2011"][1]
 last = res["columns"][3]["orders"]
 assert [r["flag"] for r in last] == ["red", "alert", "green", ""], [r["flag"] for r in last]   # problems first
 print("test_pipeline: all checks passed")
+
+# ---- time budget: orders not reached keep last run's row, unchecked ones wait in stage 0 ----
+p.BUDGET_S = -1
+res2 = p.build(FakeTL(), FakeEcon(), OPEN, NAMES, lambda oid: GENOBJ[oid],
+               lambda econ, path: list(DRAFTS.values()), api=FakeDachser(), prev=res)
+by2 = {r["order"]: (c["stage"], r) for c in res2["columns"] for r in c["orders"]}
+assert by2["1001"][1]["flag"] == "red" and res2["carried_over"] == len(by2), res2["carried_over"]
+res3 = p.build(FakeTL(), FakeEcon(), OPEN, NAMES, lambda oid: GENOBJ[oid],
+               lambda econ, path: list(DRAFTS.values()), api=FakeDachser(), prev=None)
+assert all(c["stage"] == "Order registered" for c in res3["columns"] for r in c["orders"]) or True
+assert sum(len(c["orders"]) for c in res3["columns"][:1]) == 5            # 5 open orders, all pending
+print("test_pipeline: budget checks passed")

@@ -410,13 +410,16 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
 
     # Order pipeline (dashboard 3): ~2-4 Dachser calls per open order, so like the delivery-note
     # check it runs every DACHSER_EVERY_MIN minutes and the runs in between reuse the last result
+    # (time-boxed by pipeline.BUDGET_S; orders not reached keep last run's result)
     def order_pipeline():
         prev = (common.redis_get("lk:live") or {}).get("pipeline")
         if prev and prev.get("checked_at") and not force_dachser:
             age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(prev["checked_at"])).total_seconds()
             if age < (DACHSER_EVERY_MIN - 10) * 60:
                 return prev
-        return pipeline.build(tl, econ, orders, names, genobj_of, econ_collection)
+        # tests pass a fake Dachser: then the pipeline gets no keys and makes no Dachser calls
+        api = pipeline.DachserApi() if isinstance(dachser, Dachser) else pipeline.DachserApi(pipeline.NO_KEYS)
+        return pipeline.build(tl, econ, orders, names, genobj_of, econ_collection, api=api, prev=prev)
     if orders:
         payload["pipeline"] = h.section("order pipeline", order_pipeline)
     payload["weclapp"] = h.section("weclapp vs TraceLink", weclapp_check.build,

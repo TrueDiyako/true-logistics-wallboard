@@ -47,6 +47,9 @@ SERVICE_PRODUCTS = {"96"}
 REF_MIN, REF_MAX = 4, 35        # Dachser reference-number1 limits
 PACE_S = 0.6                    # Dachser: 1 call/second per key; two keys alternate
 RETRIES = 4
+# Time budget per run (the whole live job has 25 minutes). Orders not reached keep last run's result;
+# the order rotates so every order is re-checked within a few runs.
+BUDGET_S = int(os.environ.get("PIPELINE_BUDGET_S", "420") or 420)
 STAGES = ["Order registered", "Delivery order created", "Out for delivery",
           "Delivered / ready for invoicing"]
 UNIT = r"(?:KT|DI|ST|KAR|PAL|CT|PCE|STK)"
@@ -69,6 +72,10 @@ def keys():
                      "history": _env("DACHSER_TT_47379200", "DACHSER_API_KEY")},
         "Landskrona": {"status": lsk, "notes": lsk, "history": lsk or _env("DACHSER_TT_47706003")},
     }
+
+
+NO_KEYS = {"Hannover": {"status": "", "notes": "", "history": ""},
+           "Landskrona": {"status": "", "notes": "", "history": ""}}
 
 
 class NoAnswer(Exception):
@@ -345,36 +352,59 @@ def draft_invoices(econ, collection):
 
 
 # ----------------------------- build ---------------------------------------
-def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None):
-    """orders: open TraceLink sales orders (locked=0). Returns the dashboard payload."""
+def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None, prev=None):
+    """orders: open TraceLink sales orders (locked=0). prev: last run's payload (rows reused for
+    orders this run has no time for). Returns the dashboard payload."""
     api = api or DachserApi()
-    rows, errors = [], []
+    t0 = time.time()
+    prev_rows = {r["order"]: r for c in (prev or {}).get("columns", []) for r in c.get("orders", [])}
+    checked_at = (prev or {}).get("checked", {})                 # order -> ISO time last checked
+    now = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat()
+    rows, errors, carried = [], [], 0
     open_numbers = set()
-    for o in sorted(orders, key=lambda o: str(o.get("start_date") or "")):
+    todo = []
+    for o in orders:
         cust = str(o.get("customer_id", ""))
         if o.get("delete_dt") or cust in SKIP_CUSTOMERS:
             continue
         open_numbers.add(str(o["number"]))
-        if is_waste(o, customer_of(o, names)):
-            continue
-        try:
-            rows.append(open_row(o, names, genobj_of(o["order_id"]), api))
-        except NoAnswer as e:
-            errors.append(f"{o['number']}: {e}")
+        if not is_waste(o, customer_of(o, names)):
+            todo.append(("open", o))
     for d in draft_invoices(econ, collection):
-        n = str(d.get("draftInvoiceNumber"))
-        if n in open_numbers:
+        if str(d.get("draftInvoiceNumber")) not in open_numbers:
+            todo.append(("draft", d))
+    # never checked first, then the longest since last check
+    key = lambda t: checked_at.get(str(t[1]["number"] if t[0] == "open" else t[1].get("draftInvoiceNumber")), "")
+    todo.sort(key=key)
+    new_checked = {}
+    for kind, x in todo:
+        n = str(x["number"] if kind == "open" else x.get("draftInvoiceNumber"))
+        if time.time() - t0 > BUDGET_S and n in prev_rows:
+            rows.append(prev_rows[n]); new_checked[n] = checked_at.get(n, ""); carried += 1
             continue
-        detail = econ._get(f"https://restapi.e-conomic.com/invoices/drafts/{n}")
-        found = tl.list_orders({"number": f"={n}", "order_group_id": "=129"})
-        tl_order = found[0] if found else None
-        if tl_order and str(tl_order.get("customer_id")) in SKIP_CUSTOMERS:
+        if time.time() - t0 > BUDGET_S and kind == "open":
+            rows.append({"order": x["number"], "customer": customer_of(x, names),
+                         "po": str(x.get("name") or "").strip(),
+                         "due": str(x.get("deadline_date") or x.get("start_date") or "")[:10],
+                         "warehouse": "", "stage": 0, "flag": "", "why": "", "pending": True})
+            carried += 1
             continue
         try:
-            rows.append(invoice_row(detail, tl_order, genobj_of(tl_order["order_id"]) if tl_order else [],
-                                    api, names))
+            if kind == "open":
+                rows.append(open_row(x, names, genobj_of(x["order_id"]), api))
+            else:
+                detail = econ._get(f"https://restapi.e-conomic.com/invoices/drafts/{n}")
+                found = tl.list_orders({"number": f"={n}", "order_group_id": "=129"})
+                tl_order = found[0] if found else None
+                if tl_order and str(tl_order.get("customer_id")) in SKIP_CUSTOMERS:
+                    continue
+                rows.append(invoice_row(detail, tl_order, genobj_of(tl_order["order_id"]) if tl_order else [],
+                                        api, names))
+            new_checked[n] = now
         except NoAnswer as e:
             errors.append(f"{n}: {e}")
+            if n in prev_rows:
+                rows.append(prev_rows[n]); new_checked[n] = checked_at.get(n, "")
     if rows and len(errors) > max(3, 0.25 * len(rows)):
         raise RuntimeError(f"Dachser did not answer for {len(errors)} orders (e.g. {errors[0]})")
     order_flag = {"red": 0, "alert": 1, "green": 2, "": 3}
@@ -386,5 +416,5 @@ def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None
                      "red": sum(r["flag"] == "red" for r in col),
                      "alert": sum(r["flag"] == "alert" for r in col),
                      "green": sum(r["flag"] == "green" for r in col)})
-    return {"columns": cols, "dachser_calls": api.calls, "no_answer": len(errors),
-            "checked_at": (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat()}
+    return {"columns": cols, "dachser_calls": api.calls, "no_answer": len(errors), "carried_over": carried,
+            "checked": new_checked, "checked_at": now}
