@@ -84,14 +84,15 @@ def draft(n, lines, net=100.0, name="Arket", heading="PO"):
             "recipient": {"name": name}, "notes": {"heading": heading}, "lines": lines}
 
 
-def ln(pn, q, cost):
-    return {"product": {"productNumber": pn}, "quantity": q, "unitCostPrice": cost, "description": pn}
+def ln(pn, q, price):
+    return {"product": {"productNumber": pn}, "quantity": q, "unitNetPrice": price, "unitCostPrice": 0,
+            "description": pn}
 
 
 DRAFTS = {
-    "2010": draft("2010", [ln("1.4", 4, 0), ln("2.4", 2, 0)]),
+    "2010": draft("2010", [ln("1.4", 4, 27.6), ln("2.4", 2, 0)]),              # a line at price 0
     "2011": draft("2011", [ln("1.4", 4, 55.1), {"product": {"productNumber": "96"}, "quantity": 1,
-                                                "unitCostPrice": 0, "description": "Freight"}]),
+                                                "unitNetPrice": 11.04, "description": "Freight"}]),     # cost price 0 is fine
     "2012": draft("2012", [ln("1", 1, 0)], net=-50),                         # credit note
     "2013": draft("2013", [ln("1", 1, 0)], net=0),                           # 0,00 draft
     "2014": draft("2014", [ln("1", 1, 0)], name="LVK"),                      # LVK
@@ -122,7 +123,7 @@ assert by["1002"][0] == "Delivered / ready for invoicing" and by["1002"][1]["fla
 assert by["1003"][0] == "Out for delivery" and by["1003"][1]["flag"] == ""
 assert by["1004"][0] == "Delivery order created" and by["1004"][1]["warehouse"] == "Landskrona"
 assert by["1005"][0] == "Order registered" and by["1005"][1]["customer"] == "Acme"
-assert by["2010"][1]["flag"] == "alert" and "cost price 0" in by["2010"][1]["why"]
+assert by["2010"][1]["flag"] == "alert" and "price 0" in by["2010"][1]["why"]
 assert by["2011"][1]["flag"] == "green", by["2011"][1]
 last = res["columns"][3]["orders"]
 assert [r["flag"] for r in last] == ["red", "alert", "green", ""], [r["flag"] for r in last]   # problems first

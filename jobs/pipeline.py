@@ -11,7 +11,7 @@ Stages
     invoicing                 order is closed and has a draft invoice in e-conomic
                               red   = delivery note and TraceLink pick differ
                               alert = closed, but the invoice differs from pick / note, or an
-                                      invoice line has cost price 0
+                                      invoice line has price 0
                               green = all match: the invoice just needs sending
                               none  = matches, but the order is still open in TraceLink
 
@@ -296,11 +296,11 @@ def invoice_lines(draft):
     for ln in draft.get("lines") or []:
         pn = str((ln.get("product") or {}).get("productNumber") or "").strip()
         desc = str(ln.get("description") or "").lower()
+        if pn and fnum(ln.get("quantity")) and fnum(ln.get("unitNetPrice")) == 0:
+            zero = True                                 # a line invoiced at price 0 (Marc, 3 Dec)
         if not pn or pn in SERVICE_PRODUCTS or any(w in desc for w in SERVICE_WORDS):
             continue
         out[pn] = out.get(pn, 0) + fnum(ln.get("quantity"))
-        if fnum(ln.get("unitCostPrice")) == 0:
-            zero = True
     return out, zero
 
 
@@ -327,7 +327,7 @@ def invoice_row(draft, tl_order, genobj, api, names):
         elif ds["do"] == "":
             row["why"] = "No Dachser delivery note found"
     if zero:
-        problems.append("cost price 0 on the invoice")
+        problems.append("price 0 on the invoice")
     if problems:
         row["flag"] = "alert"
         row["why"] = "; ".join(problems[:3]) + (f" (+{len(problems) - 3} more)" if len(problems) > 3 else "")
