@@ -194,3 +194,6 @@ header .title { flex: 0 1 auto; white-space: nowrap; }
 .alertsign { color: var(--warn); }
 .cardwhy { font-size: .75rem; line-height: 1.25; margin-top: .2vh; overflow: hidden; display: -webkit-box;
            -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.pipescroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: .45vh;
+              overscroll-behavior: contain; scrollbar-width: thin; padding-right: .2vw; }
+.pipescroll > .card { flex: none; }
