@@ -140,3 +140,10 @@ res3 = p.build(FakeTL(), FakeEcon(), OPEN, NAMES, lambda oid: GENOBJ[oid],
 assert all(c["stage"] == "Order registered" for c in res3["columns"] for r in c["orders"]) or True
 assert sum(len(c["orders"]) for c in res3["columns"][:1]) == 5            # 5 open orders, all pending
 print("test_pipeline: budget checks passed")
+
+# ---- drafts are never dropped: over budget with no earlier result they still show, in the last column ----
+by3 = {r["order"]: (c["stage"], r) for c in res3["columns"] for r in c["orders"]}
+assert {"2010", "2011"} <= set(by3), sorted(by3)
+assert by3["2010"][0] == "Delivered / ready for invoicing" and by3["2010"][1]["pending"]
+p.BUDGET_S = 420
+print("test_pipeline: draft checks passed")

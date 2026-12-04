@@ -351,6 +351,15 @@ def draft_invoices(econ, collection):
     return out
 
 
+def draft_stub(d):
+    """A draft invoice not checked yet (time budget or Dachser silent): still shown, so nothing
+    waiting to be invoiced disappears from the board."""
+    return {"order": str(d.get("draftInvoiceNumber")), "customer": str((d.get("recipient") or {}).get("name") or ""),
+            "po": str((d.get("notes") or {}).get("heading") or "").strip(), "due": str(d.get("date") or "")[:10],
+            "warehouse": "", "stage": 3, "flag": "", "why": "Draft invoice - not checked yet", "pending": True,
+            "invoice": f'{fnum(d.get("netAmount")):,.2f} {d.get("currency", "")}'}
+
+
 # ----------------------------- build ---------------------------------------
 def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None, prev=None):
     """orders: open TraceLink sales orders (locked=0). prev: last run's payload (rows reused for
@@ -373,14 +382,19 @@ def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None
     for d in draft_invoices(econ, collection):
         if str(d.get("draftInvoiceNumber")) not in open_numbers:
             todo.append(("draft", d))
-    # never checked first, then the longest since last check
-    key = lambda t: checked_at.get(str(t[1]["number"] if t[0] == "open" else t[1].get("draftInvoiceNumber")), "")
+    # draft invoices first (few, and what is ready to invoice matters most), then never checked,
+    # then the longest since last check
+    key = lambda t: (t[0] != "draft",
+                     checked_at.get(str(t[1]["number"] if t[0] == "open" else t[1].get("draftInvoiceNumber")), ""))
     todo.sort(key=key)
     new_checked = {}
     for kind, x in todo:
         n = str(x["number"] if kind == "open" else x.get("draftInvoiceNumber"))
         if time.time() - t0 > BUDGET_S and n in prev_rows:
             rows.append(prev_rows[n]); new_checked[n] = checked_at.get(n, ""); carried += 1
+            continue
+        if time.time() - t0 > BUDGET_S and kind == "draft":
+            rows.append(draft_stub(x)); carried += 1
             continue
         if time.time() - t0 > BUDGET_S and kind == "open":
             rows.append({"order": x["number"], "customer": customer_of(x, names),
@@ -405,6 +419,8 @@ def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None
             errors.append(f"{n}: {e}")
             if n in prev_rows:
                 rows.append(prev_rows[n]); new_checked[n] = checked_at.get(n, "")
+            elif kind == "draft":
+                rows.append(draft_stub(x))
     if rows and len(errors) > max(3, 0.25 * len(rows)):
         raise RuntimeError(f"Dachser did not answer for {len(errors)} orders (e.g. {errors[0]})")
     order_flag = {"red": 0, "alert": 1, "green": 2, "": 3}
