@@ -388,7 +388,8 @@ const statusBoard: PanelFn = ({ live }) => {
 // Four stages from TraceLink -> Dachser -> e-conomic (jobs/pipeline.py). Red = TraceLink pick and
 // Dachser delivery note differ; ⚠ = closed but the invoice differs or a line has price 0; green = invoice
 // just needs sending. Problems sort first; the TV has no hover, so the reason is printed on the card.
-const PIPE_SHOW = 13;
+// Every order is shown; each column scrolls on its own (mouse wheel / touch) when it is longer than the screen,
+// and scrolling holds the rotation for 10 minutes like any other interaction.
 const pipelineBoard: PanelFn = (data) => {
   const pl = data.live?.pipeline;
   if (!pl) return statusBoard(data);                    // first run not done yet: the old board
@@ -402,7 +403,8 @@ const pipelineBoard: PanelFn = (data) => {
         {cols.map((col: any, ci: number) => (
           <div className={"boardcol pipecol s" + ci} key={col.stage}>
             <h3>{col.stage} <span>{col.orders.length}</span></h3>
-            {col.orders.slice(0, PIPE_SHOW).map((o: any) => (
+            <div className="pipescroll" onScroll={() => window.dispatchEvent(new Event("wallboard:interact"))}>
+            {col.orders.map((o: any) => (
               <div className={"card" + (o.flag ? " f-" + o.flag : "")} key={o.order}>
                 <div className="cardtop">
                   <span className="grow">{o.customer || "–"}</span>
@@ -412,7 +414,7 @@ const pipelineBoard: PanelFn = (data) => {
                 {o.flag && o.why && <div className="cardwhy">{o.why}</div>}
               </div>
             ))}
-            {col.orders.length > PIPE_SHOW && <div className="more">+ {col.orders.length - PIPE_SHOW} more</div>}
+            </div>
           </div>
         ))}
       </div>
