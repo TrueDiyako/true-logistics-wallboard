@@ -52,7 +52,7 @@ RETRIES = 4
 BUDGET_S = int(os.environ.get("PIPELINE_BUDGET_S", "420") or 420)
 STAGES = ["Order registered", "Delivery order created", "Out for delivery",
           "Delivered / ready for invoicing"]
-UNIT = r"(?:KT|DI|ST|KAR|PAL|CT|PCE|STK)"
+UNIT = r"(?:[A-Z][A-Z0-9]{0,3})"     # any Dachser unit code: KT, DI, C4 (quarter-pallet display), PAL ...
 NOTE_LINE = re.compile(r"^\s*(\d{1,3})\s+(\S+)\s+.*?\s(\d[\d.]*)\s+" + UNIT + r"\s+(\d[\d.]*)\s+" + UNIT + r"\b", re.M)
 
 

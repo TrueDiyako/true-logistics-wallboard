@@ -24,6 +24,13 @@ def parse(txt):
 
 assert parse(HANNOVER) == {"4005": 324, "4004": 107}, parse(HANNOVER)
 assert parse(LANDSKRONA) == {"106.7": 14, "2156": 2640}, parse(LANDSKRONA)
+DISPLAY = """
+1        2147                                           DISP True 5V 100G 1/4 (MX240)                                        6 C4           6 C4            600,0 KG
+         BFD: 07.01.2028                                                                                                    6 C4          6 C4             600,0 KG
+         GTIN: (C4) 85713388021475
+Total:                                                                                                                       6 C4           6 C4            600,0 KG
+"""
+assert parse(DISPLAY) == {"2147": 6}, parse(DISPLAY)                     # unit C4 (Salling 1023675, 7 Dec)
 
 # ---- fakes ----
 NOTES = {"PO-RED": {"4005": 324, "4004": 107}, "PO-DEL": {"106.7": 14}, "PO-OUT": {"6005": 4},
