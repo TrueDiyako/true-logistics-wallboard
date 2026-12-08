@@ -47,6 +47,11 @@ SERVICE_PRODUCTS = {"96"}
 REF_MIN, REF_MAX = 4, 35        # Dachser reference-number1 limits
 PACE_S = 0.6                    # Dachser: 1 call/second per key; two keys alternate
 RETRIES = 4
+MATCH_DAYS = 3                  # a PO on several Dachser orders: the one delivering closest to the deadline
+HORIZON_DAYS = 14               # orders starting later: Dachser is asked once a day
+RECHECK_MIN = 55                # nearer orders / shipments: at most once an hour (runs are every 30 min)
+DS_STATUS = {"WN": "sent to warehouse", "WK": "in preparation", "WB": "picking started",
+             "WA": "ready for dispatch", "WV": "loading", "WF": "order faulty", "0": "no status"}
 # Time budget per run (the whole live job has 25 minutes). Orders not reached keep last run's result;
 # the order rotates so every order is re-checked within a few runs.
 BUDGET_S = int(os.environ.get("PIPELINE_BUDGET_S", "420") or 420)
@@ -117,25 +122,26 @@ class DachserApi:
         raise NoAnswer(f"{type(last).__name__}: {last}")
 
     def delivery_orders(self, wh, ref):
-        """Dachser delivery orders for this reference: [{id, status, delivery}]"""
+        """Dachser delivery orders for this reference: [{id, code, since, delivery}]"""
         code, body = self._get(self.k[wh]["status"], "/rest/v2/deliveryorderstatus", {"reference-number1": ref})
         out = []
         for x in body.get("deliveryOrders") or []:
             st = sorted(x.get("status") or [], key=lambda s: s.get("statusSequence") or 99)
             ev = (st[0].get("event") or {}) if st else {}
             out.append({"id": x.get("id"), "code": ev.get("code", ""),
+                        "since": str(st[0].get("statusDate", ""))[:16] if st else "",
                         "delivery": str(x.get("deliveryDate", ""))[:10]})
         return out
 
     def notes(self, wh, ref):
-        """Delivery notes: {delivery order id: [pdf bytes]}"""
+        """Delivery notes: {delivery order id: {"docs": [pdf bytes], "ts": latest document time}}"""
         code, body = self._get(self.k[wh]["notes"], "/rest/v2/deliverynotes", {"reference-number1": ref})
         out = {}
         for x in body.get("deliveryOrders") or []:
-            docs = [base64.b64decode(d["fileContentBase64"]) for d in x.get("documents") or []
-                    if d.get("fileContentBase64")]
+            docs = [d for d in x.get("documents") or [] if d.get("fileContentBase64")]
             if docs:
-                out[x.get("id")] = docs
+                out[x.get("id")] = {"docs": [base64.b64decode(d["fileContentBase64"]) for d in docs],
+                                    "ts": max(str(d.get("timestamp", "")) for d in docs)}
         return out
 
     def history(self, wh, ref):
@@ -242,46 +248,109 @@ def _cancelled(ship):
                for e in ship.get("status") or [])
 
 
-# ----------------------------- open orders ---------------------------------
-def dachser_side(api, order):
-    """Find the Dachser delivery order, its note lines and shipment state for one TraceLink order."""
-    refs = refs_of(order)
-    res = {"warehouse": "", "do": "", "ref": "", "note": None, "ship": None, "ship_text": ""}
-    if not refs:
-        return res
-    for wh in warehouses_for(order.get("state")):
-        for ref in refs:
-            dos = api.delivery_orders(wh, ref)
-            if not dos:
-                continue
-            res.update(warehouse=wh, ref=ref, do=dos[0]["id"])
-            notes = api.notes(wh, ref)
-            if notes:
-                pick = res["do"] if res["do"] in notes else next(iter(notes))
-                res["do"] = pick
-                res["note"] = note_lines(notes[pick])
-                res["ship"], res["ship_text"] = shipment_state(api.history(wh, ref))
-            return res
-    return res
+# ----------------------------- one Dachser lookup per order, remembered ----------
+# The result for each order ("fact") is kept between runs, and Dachser is only asked what can have
+# changed (Marc, 8 Dec 2026, to stay within Dachser's 1,000 calls per key per day):
+#   - delivered: never asked again
+#   - delivery note read: the note doesn't change - only the shipment history, at most hourly
+#   - no note yet: hourly when the order starts within HORIZON_DAYS, otherwise once a day;
+#     once the warehouse / delivery order is known, only that warehouse is asked
+# The same facts feed dashboard 2 ("Picked by Dachser, not in TraceLink").
+def _age_min(ts, now):
+    try:
+        return (now - dt.datetime.fromisoformat(ts)).total_seconds() / 60
+    except (TypeError, ValueError):
+        return 1e9
 
 
-def open_row(order, names, genobj, api):
+def due(fact, order, now, force=False):
+    """Does this order need Dachser calls this run? (False = the remembered fact is current enough)"""
+    if force or not fact:
+        return True
+    if fact.get("ship") == "delivered":
+        return False
+    if fact.get("note") is not None:
+        return _age_min(fact.get("t_hist"), now) >= RECHECK_MIN
+    horizon = (now.date() + dt.timedelta(days=HORIZON_DAYS)).isoformat()
+    if str(order.get("start_date") or "")[:10] > horizon:
+        return str(fact.get("t_status") or "")[:10] != now.date().isoformat()
+    return _age_min(fact.get("t_status"), now) >= RECHECK_MIN
+
+
+def pick_do(dos, deadline):
+    """The Dachser delivery order for this TraceLink order, or ('ambiguous', n)."""
+    if len(dos) == 1:
+        return dos[0]
+    cands = []
+    for d in dos:
+        try:
+            cands.append((abs((dt.date.fromisoformat(d["delivery"]) - dt.date.fromisoformat(deadline)).days), d["id"], d))
+        except (TypeError, ValueError):
+            pass
+    cands = [c for c in cands if c[0] <= MATCH_DAYS]
+    return min(cands)[2] if cands else ("ambiguous", len(dos))
+
+
+def refresh(api, order, fact, now):
+    """Ask Dachser what is due for one order; returns the updated fact."""
+    f = dict(fact or {})
+    f.setdefault("note", None)
+    stamp = now.isoformat()
+    if f.get("note") is not None:                                   # note read: only the shipment moves
+        f["ship"], f["ship_text"] = shipment_state(api.history(f["wh"], f["ref"]))
+        f["t_hist"] = stamp
+        return f
+    if f.get("do") and f.get("wh") and f.get("ref"):               # delivery order known: is the note there?
+        notes = api.notes(f["wh"], f["ref"])
+        f["t_status"] = stamp
+    else:                                                           # find the delivery order
+        notes = None
+        refs = refs_of(order)
+        for wh in ([f["wh"]] if f.get("wh") else warehouses_for(order.get("state"))):
+            for ref in refs:
+                dos = api.delivery_orders(wh, ref)
+                if not dos:
+                    continue
+                d = pick_do(dos, str(order.get("deadline_date") or "")[:10])
+                f.update(wh=wh, ref=ref)
+                if isinstance(d, tuple):
+                    f.update(do="", ambiguous=d[1])
+                else:
+                    f.update(do=d["id"], code=d["code"], since=d["since"], delivery=d["delivery"], ambiguous=0)
+                notes = api.notes(wh, ref)
+                break
+            if f.get("ref"):
+                break
+        f["t_status"] = stamp
+    if notes and not f.get("ambiguous"):
+        key = f["do"] if f.get("do") in notes else next(iter(notes))
+        f["do"] = key
+        f["note"] = note_lines(notes[key]["docs"])
+        f["note_ts"] = notes[key]["ts"]
+        f["ship"], f["ship_text"] = shipment_state(api.history(f["wh"], f["ref"]))
+        f["t_hist"] = stamp
+    return f
+
+
+def open_row(order, names, genobj, fact):
     customer = customer_of(order, names)
     row = {"order": order["number"], "customer": customer, "po": str(order.get("name") or "").strip(),
            "due": str(order.get("deadline_date") or order.get("start_date") or "")[:10],
-           "warehouse": "", "stage": 0, "flag": "", "why": ""}
-    ds = dachser_side(api, order)
-    row["warehouse"] = ds["warehouse"]
-    if not ds["do"]:
+           "warehouse": (fact or {}).get("wh", ""), "stage": 0, "flag": "", "why": ""}
+    f = fact or {}
+    if f.get("ambiguous"):
+        row.update(stage=1, flag="red", why=f"PO on {f['ambiguous']} Dachser orders - check by hand")
+        return row
+    if not f.get("do"):
         return row
     row["stage"] = 1
-    if ds["note"] is None:
+    if f.get("note") is None:
         return row
     picked = picked_lines(genobj)
-    diffs = compare(ds["note"], {a: p for a, (p, _) in picked.items() if p or a in ds["note"]}, "note", "picked")
-    row["stage"] = 3 if ds["ship"] == "delivered" else 2
-    if ds["ship"] == "cancelled":
-        row["why"] = ds["ship_text"]
+    diffs = compare(f["note"], {a: p for a, (p, _) in picked.items() if p or a in f["note"]}, "note", "picked")
+    row["stage"] = 3 if f.get("ship") == "delivered" else 2
+    if f.get("ship") == "cancelled":
+        row["why"] = f.get("ship_text", "")
     if diffs:
         row["flag"] = "red"
         row["why"] = "; ".join(diffs[:3]) + (f" (+{len(diffs) - 3} more)" if len(diffs) > 3 else "")
@@ -304,7 +373,7 @@ def invoice_lines(draft):
     return out, zero
 
 
-def invoice_row(draft, tl_order, genobj, api, names):
+def invoice_row(draft, tl_order, genobj, fact, names):
     n = str(draft.get("draftInvoiceNumber"))
     heading = str((draft.get("notes") or {}).get("heading") or "").strip()
     customer = str((draft.get("recipient") or {}).get("name") or "")
@@ -313,6 +382,7 @@ def invoice_row(draft, tl_order, genobj, api, names):
            "invoice": f'{fnum(draft.get("netAmount")):,.2f} {draft.get("currency", "")}'}
     inv, zero = invoice_lines(draft)
     problems = []
+    f = fact or {}
     if not tl_order:
         problems.append("no TraceLink order")
     else:
@@ -320,11 +390,10 @@ def invoice_row(draft, tl_order, genobj, api, names):
         row["po"] = str(tl_order.get("name") or "").strip() or heading
         picked = {a: p for a, (p, _) in picked_lines(genobj).items() if p}
         problems += [f"invoice vs pick - {x}" for x in compare(inv, picked, "invoice", "picked")]
-        ds = dachser_side(api, tl_order)
-        row["warehouse"] = ds["warehouse"]
-        if ds["note"] is not None:
-            problems += [f"invoice vs note - {x}" for x in compare(inv, ds["note"], "invoice", "note")]
-        elif ds["do"] == "":
+        row["warehouse"] = f.get("wh", "")
+        if f.get("note") is not None:
+            problems += [f"invoice vs note - {x}" for x in compare(inv, f["note"], "invoice", "note")]
+        elif not f.get("do"):
             row["why"] = "No Dachser delivery note found"
     if zero:
         problems.append("price 0 on the invoice")
@@ -361,17 +430,43 @@ def draft_stub(d):
 
 
 # ----------------------------- build ---------------------------------------
-def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None, prev=None):
-    """orders: open TraceLink sales orders (locked=0). prev: last run's payload (rows reused for
-    orders this run has no time for). Returns the dashboard payload."""
+def pick_view(items, facts, now, calls, no_answer):
+    """Dashboard 2 ("Picked by Dachser, not in TraceLink") from the same Dachser facts: a delivery
+    note exists while TraceLink still has reservations. Same payload as dachser_notes.build."""
+    hits = []
+    for o, names_customer, genobj in items:
+        f = facts.get(str(o["number"])) or {}
+        reserved = sum(fnum(g.get("unit_order_reserved_f")) for g in genobj)
+        if reserved <= 0 or not (f.get("note") is not None or f.get("ambiguous")):
+            continue
+        note_days = None
+        try:
+            nd = dt.datetime.fromisoformat(str(f.get("note_ts", "")).replace("Z", "+00:00"))
+            note_days = (now.date() - nd.date()).days
+        except ValueError:
+            pass
+        code = f.get("code", "")
+        hits.append({"order": o["number"], "customer": names_customer, "po": f.get("ref", ""),
+                     "reserved_cases": round(reserved), "note": f.get("note_ts", ""),
+                     "dachser_status": f"{code} {DS_STATUS.get(code, '')}".strip(),
+                     "check_by_hand": bool(f.get("ambiguous")), "warehouse": f.get("wh", ""), "note_days": note_days})
+    hits.sort(key=lambda h: h["note"] or "9")
+    k = keys()
+    return {"connected": bool(k["Hannover"]["notes"] or k["Landskrona"]["notes"]), "count": len(hits),
+            "orders": hits, "checked": len(items), "dachser_calls": calls,
+            "status_key": bool(k["Hannover"]["status"]), "checked_at": now.isoformat(), "no_answer": no_answer}
+
+
+def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None, prev=None, force=False):
+    """orders: open TraceLink sales orders (locked=0). prev: last run's payload (its Dachser facts are
+    reused; see due()). Returns the dashboard payload, with "pick" = the dashboard 2 payload."""
     api = api or DachserApi()
     t0 = time.time()
-    prev_rows = {r["order"]: r for c in (prev or {}).get("columns", []) for r in c.get("orders", [])}
-    checked_at = (prev or {}).get("checked", {})                 # order -> ISO time last checked
-    now = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat()
-    rows, errors, carried = [], [], 0
+    now = now_utc or dt.datetime.now(dt.timezone.utc)
+    facts = dict((prev or {}).get("facts") or {})
+    rows, errors, skipped = [], [], 0
     open_numbers = set()
-    todo = []
+    todo, pick_items = [], []
     for o in orders:
         cust = str(o.get("customer_id", ""))
         if o.get("delete_dt") or cust in SKIP_CUSTOMERS:
@@ -382,47 +477,40 @@ def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None
     for d in draft_invoices(econ, collection):
         if str(d.get("draftInvoiceNumber")) not in open_numbers:
             todo.append(("draft", d))
-    # draft invoices first (few, and what is ready to invoice matters most), then never checked,
-    # then the longest since last check
-    key = lambda t: (t[0] != "draft",
-                     checked_at.get(str(t[1]["number"] if t[0] == "open" else t[1].get("draftInvoiceNumber")), ""))
-    todo.sort(key=key)
-    new_checked = {}
+    # drafts first (what is ready to invoice), then nearest start date
+    todo.sort(key=lambda t: (t[0] != "draft", str(t[1].get("start_date") or "") if t[0] == "open" else ""))
     for kind, x in todo:
         n = str(x["number"] if kind == "open" else x.get("draftInvoiceNumber"))
-        if time.time() - t0 > BUDGET_S and n in prev_rows:
-            rows.append(prev_rows[n]); new_checked[n] = checked_at.get(n, ""); carried += 1
-            continue
-        if time.time() - t0 > BUDGET_S and kind == "draft":
-            rows.append(draft_stub(x)); carried += 1
-            continue
-        if time.time() - t0 > BUDGET_S and kind == "open":
-            rows.append({"order": x["number"], "customer": customer_of(x, names),
-                         "po": str(x.get("name") or "").strip(),
-                         "due": str(x.get("deadline_date") or x.get("start_date") or "")[:10],
-                         "warehouse": "", "stage": 0, "flag": "", "why": "", "pending": True})
-            carried += 1
-            continue
         try:
             if kind == "open":
-                rows.append(open_row(x, names, genobj_of(x["order_id"]), api))
+                o, genobj = x, genobj_of(x["order_id"])
             else:
                 detail = econ._get(f"https://restapi.e-conomic.com/invoices/drafts/{n}")
                 found = tl.list_orders({"number": f"={n}", "order_group_id": "=129"})
-                tl_order = found[0] if found else None
-                if tl_order and str(tl_order.get("customer_id")) in SKIP_CUSTOMERS:
+                o = found[0] if found else None
+                if o and str(o.get("customer_id")) in SKIP_CUSTOMERS:
                     continue
-                rows.append(invoice_row(detail, tl_order, genobj_of(tl_order["order_id"]) if tl_order else [],
-                                        api, names))
-            new_checked[n] = now
+                genobj = genobj_of(o["order_id"]) if o else []
+            if o and refs_of(o) and due(facts.get(n), o, now, force):
+                if time.time() - t0 > BUDGET_S:
+                    skipped += 1                                   # checked next run; last fact shown
+                else:
+                    facts[n] = refresh(api, o, facts.get(n), now)
+            if kind == "open":
+                rows.append(open_row(o, names, genobj, facts.get(n)))
+                pick_items.append((o, customer_of(o, names), genobj))
+            else:
+                rows.append(invoice_row(detail, o, genobj, facts.get(n), names))
         except NoAnswer as e:
             errors.append(f"{n}: {e}")
-            if n in prev_rows:
-                rows.append(prev_rows[n]); new_checked[n] = checked_at.get(n, "")
-            elif kind == "draft":
+            if kind == "open":
+                rows.append(open_row(x, names, genobj_of(x["order_id"]), facts.get(n)))
+            else:
                 rows.append(draft_stub(x))
     if rows and len(errors) > max(3, 0.25 * len(rows)):
         raise RuntimeError(f"Dachser did not answer for {len(errors)} orders (e.g. {errors[0]})")
+    keep = {str(r["order"]) for r in rows}
+    facts = {k: v for k, v in facts.items() if k in keep}           # closed / invoiced orders drop out
     order_flag = {"red": 0, "alert": 1, "green": 2, "": 3}
     cols = []
     for i, name in enumerate(STAGES):
@@ -432,5 +520,6 @@ def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None
                      "red": sum(r["flag"] == "red" for r in col),
                      "alert": sum(r["flag"] == "alert" for r in col),
                      "green": sum(r["flag"] == "green" for r in col)})
-    return {"columns": cols, "dachser_calls": api.calls, "no_answer": len(errors), "carried_over": carried,
-            "checked": new_checked, "checked_at": now}
+    return {"columns": cols, "dachser_calls": api.calls, "no_answer": len(errors), "carried_over": skipped,
+            "facts": facts, "checked_at": now.isoformat(),
+            "pick": pick_view(pick_items, facts, now, api.calls, len(errors))}

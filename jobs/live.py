@@ -219,10 +219,15 @@ class Dachser:
         return "not booked"
 
 
+HANNOVER_DOS = set()     # POs the order pipeline (last run) found as Hannover delivery orders
+
+
 def hannover_order(po):
     """True when Dachser's Hannover warehouse has a delivery order for this PO - Dachser books
     those shipments itself, so no 'Book now'. Uses the warehouse status key (DACHSER_STATUS_KEY)."""
     import dachser_notes
+    if po and po in HANNOVER_DOS:                    # already found by the order pipeline: no call needed
+        return True
     if not po or not dachser_notes.DACHSER_STATUS_KEY:
         return False
     try:
@@ -375,6 +380,10 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
 
     if orders:
         payload["status_board"] = h.section("status board", build_status_board, open_orders, names, today)
+        HANNOVER_DOS.clear()
+        for f in ((common.redis_get("lk:live") or {}).get("pipeline") or {}).get("facts", {}).values():
+            if f.get("wh") == "Hannover" and f.get("do"):
+                HANNOVER_DOS.add(f.get("ref", ""))
         payload["biggest"] = h.section("biggest orders", build_biggest, open_orders, names,
                                        order_values, genobj_of, dachser, today)
         if payload.get("biggest") is not None:
@@ -397,31 +406,25 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
     payload["emails_waiting"] = h.section("emails", emails)
     payload["ai_adoption"] = h.section("AI adoption (skill logs)", skill_usage.build,
                                        drive or skill_usage.Drive(), today)
-    # Dachser check: one call per open order with reservations (~100), so it runs every
-    # DACHSER_EVERY_MIN minutes (default 60: the :00 run); the other runs reuse the last result
-    def dachser_pick():
-        prev = (common.redis_get("lk:live") or {}).get("dachser_pick")
-        if prev and prev.get("checked_at") and not force_dachser:
-            age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(prev["checked_at"])).total_seconds()
-            if age < (DACHSER_EVERY_MIN - 10) * 60:
-                return prev
-        return dachser_notes.build(tl, orders, names, today=today)
-    payload["dachser_pick"] = h.section("Dachser delivery notes", dachser_pick)
-
-    # Order pipeline (dashboard 3): ~2-4 Dachser calls per open order, so like the delivery-note
-    # check it runs every DACHSER_EVERY_MIN minutes and the runs in between reuse the last result
-    # (time-boxed by pipeline.BUDGET_S; orders not reached keep last run's result)
+    # Order pipeline (dashboard 3) and "Picked by Dachser" (dashboard 2) share one Dachser lookup per
+    # order (pipeline.py). Each order's result is remembered between runs and Dachser is only asked
+    # what can have changed: hourly for orders starting within 14 days and for shipments, once a day
+    # for later orders, never again once delivered (8 Dec 2026: Dachser allows 1,000 calls per key a day).
     def order_pipeline():
         prev = (common.redis_get("lk:live") or {}).get("pipeline")
-        if prev and prev.get("checked_at") and not force_dachser:
-            age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(prev["checked_at"])).total_seconds()
-            if age < (DACHSER_EVERY_MIN - 10) * 60:
-                return prev
         # tests pass a fake Dachser: then the pipeline gets no keys and makes no Dachser calls
         api = pipeline.DachserApi() if isinstance(dachser, Dachser) else pipeline.DachserApi(pipeline.NO_KEYS)
-        return pipeline.build(tl, econ, orders, names, genobj_of, econ_collection, api=api, prev=prev)
+        return pipeline.build(tl, econ, orders, names, genobj_of, econ_collection, api=api, prev=prev,
+                              force=force_dachser)
     if orders:
         payload["pipeline"] = h.section("order pipeline", order_pipeline)
+
+    def dachser_pick():
+        pl = payload.get("pipeline") or {}
+        if "pick" not in pl:
+            raise RuntimeError("order pipeline did not run - keeping the last list")
+        return pl["pick"]
+    payload["dachser_pick"] = h.section("Dachser delivery notes", dachser_pick)
     payload["weclapp"] = h.section("weclapp vs TraceLink", weclapp_check.build,
                                    weclapp or weclapp_check.Weclapp(), tl, today)
 

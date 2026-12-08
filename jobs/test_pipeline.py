@@ -44,12 +44,16 @@ class FakeDachser:
     calls = 0
 
     def delivery_orders(self, wh, ref):
-        return [{"id": f"{wh[:3]}-{ref}", "code": "WN", "delivery": ""}] if (wh, ref) in DOS else []
+        self.calls += 1
+        return [{"id": f"{wh[:3]}-{ref}", "code": "WA", "since": "", "delivery": ""}] if (wh, ref) in DOS else []
 
     def notes(self, wh, ref):
-        return {f"{wh[:3]}-{ref}": [ref.encode()]} if ref in NOTES and (wh, ref) in DOS else {}
+        self.calls += 1
+        return ({f"{wh[:3]}-{ref}": {"docs": [ref.encode()], "ts": "2026-12-01T10:00:00Z"}}
+                if ref in NOTES and (wh, ref) in DOS else {})
 
     def history(self, wh, ref):
+        self.calls += 1
         if ref in DELIVERED:
             return [{"status": [{"statusDate": "2026-12-02T10:00", "event": {"code": "Z", "description": "Delivered"}}]}]
         return [{"status": [{"statusDate": "2026-12-02T10:00", "event": {"code": "A", "description": "Out for delivery"}}]}]
@@ -136,21 +140,67 @@ last = res["columns"][3]["orders"]
 assert [r["flag"] for r in last] == ["red", "alert", "green", ""], [r["flag"] for r in last]   # problems first
 print("test_pipeline: all checks passed")
 
-# ---- time budget: orders not reached keep last run's row, unchecked ones wait in stage 0 ----
-p.BUDGET_S = -1
-res2 = p.build(FakeTL(), FakeEcon(), OPEN, NAMES, lambda oid: GENOBJ[oid],
-               lambda econ, path: list(DRAFTS.values()), api=FakeDachser(), prev=res)
-by2 = {r["order"]: (c["stage"], r) for c in res2["columns"] for r in c["orders"]}
-assert by2["1001"][1]["flag"] == "red" and res2["carried_over"] == len(by2), res2["carried_over"]
-res3 = p.build(FakeTL(), FakeEcon(), OPEN, NAMES, lambda oid: GENOBJ[oid],
-               lambda econ, path: list(DRAFTS.values()), api=FakeDachser(), prev=None)
-assert all(c["stage"] == "Order registered" for c in res3["columns"] for r in c["orders"]) or True
-assert sum(len(c["orders"]) for c in res3["columns"][:1]) == 5            # 5 open orders, all pending
-print("test_pipeline: budget checks passed")
+# ---- dashboard 2 comes from the same lookup: note in Dachser, still reserved in TraceLink ----
+pick = res["pick"]
+assert [h["order"] for h in pick["orders"]] == ["1001"], pick["orders"]        # 4004: 107 still reserved
+assert pick["orders"][0]["warehouse"] == "Hannover" and pick["orders"][0]["reserved_cases"] == 107
+assert pick["orders"][0]["dachser_status"].startswith("WA")
 
-# ---- drafts are never dropped: over budget with no earlier result they still show, in the last column ----
-by3 = {r["order"]: (c["stage"], r) for c in res3["columns"] for r in c["orders"]}
-assert {"2010", "2011"} <= set(by3), sorted(by3)
-assert by3["2010"][0] == "Delivered / ready for invoicing" and by3["2010"][1]["pending"]
+# ---- remembered facts: the next run 30 min later asks Dachser nothing ----
+import datetime as dt
+T0 = dt.datetime(2026, 12, 8, 8, 0, tzinfo=dt.timezone.utc)
+
+
+def run(prev, minutes, force=False):
+    api = FakeDachser()
+    api.calls = 0
+    r = p.build(FakeTL(), FakeEcon(), OPEN, NAMES, lambda oid: GENOBJ[oid],
+                lambda econ, path: list(DRAFTS.values()), api=api, prev=prev, force=force,
+                now_utc=T0 + dt.timedelta(minutes=minutes))
+    return r, api.calls
+
+
+r0, c0 = run(None, 0)
+assert c0 > 0
+r1, c1 = run(r0, 30)
+assert c1 == 0, c1                                                # nothing due after 30 minutes
+by1 = {r["order"]: r for c in r1["columns"] for r in c["orders"]}
+assert by1["1001"]["flag"] == "red" and by1["1003"]["stage"] == 2             # same board from the facts
+r2, c2 = run(r1, 60)
+# an hour on: out-for-delivery shipment history (1003) + no-note orders near start (1004 notes, 1005 lookups)
+assert 0 < c2 < c0, (c2, c0)
+assert r2["facts"]["1001"]["ship"] == "delivered"
+r3, c3 = run(r2, 61, force=True)
+assert c3 >= c2                                                    # force: everything not delivered again
+
+# delivered orders are never asked again, even a day later
+f = r0["facts"]["1002"]; assert f["ship"] == "delivered"
+assert not p.due(f, OPEN[1], T0 + dt.timedelta(days=1))
+# far-future orders: once a day
+far = dict(OPEN[4], start_date="2027-02-01")
+assert not p.due({"note": None, "t_status": T0.isoformat()}, far, T0 + dt.timedelta(hours=5))
+assert p.due({"note": None, "t_status": T0.isoformat()}, far, T0 + dt.timedelta(days=1))
+# near orders without a note: hourly
+assert not p.due({"note": None, "t_status": T0.isoformat()}, OPEN[3], T0 + dt.timedelta(minutes=30))
+assert p.due({"note": None, "t_status": T0.isoformat()}, OPEN[3], T0 + dt.timedelta(minutes=60))
+# known warehouse + delivery order: only the notes call for that warehouse
+api = FakeDachser(); api.calls = 0
+p.refresh(api, OPEN[3], r0["facts"]["1004"], T0 + dt.timedelta(hours=1))
+assert api.calls == 1, api.calls
+
+# ---- time budget: orders not reached keep their last fact; drafts are never dropped ----
+p.BUDGET_S = -1
+r4, c4 = run(r0, 120, force=True)
+assert c4 == 0 and r4["carried_over"] > 0
+by4 = {r["order"]: r for c in r4["columns"] for r in c["orders"]}
+assert by4["1001"]["flag"] == "red" and {"2010", "2011"} <= set(by4)
+r5, _ = run(None, 0)
+by5 = {r["order"]: (c["stage"], r) for c in r5["columns"] for r in c["orders"]}
+assert by5["1005"][0] == "Order registered" and "2010" in by5
 p.BUDGET_S = 420
-print("test_pipeline: draft checks passed")
+
+# ---- a PO on several Dachser orders: the delivery date decides, otherwise check by hand ----
+two = [{"id": "a", "delivery": "2026-12-10"}, {"id": "b", "delivery": "2026-12-20"}]
+assert p.pick_do(two, "2026-12-19")["id"] == "b"
+assert p.pick_do(two, "2027-01-30") == ("ambiguous", 2)
+print("test_pipeline: cache, budget and dashboard 2 checks passed")
