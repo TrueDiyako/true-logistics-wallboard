@@ -195,7 +195,19 @@ def compare(a, b, a_name, b_name):
     return diffs
 
 
+# Manual Dachser references (jobs/manual_dachser_refs.json): TraceLink order number -> reference-number1 of
+# the Dachser delivery order, for orders whose PO doesn't match what is in Dachser (Marc, 9 Dec 2026)
+try:
+    REF_OVERRIDES = {k: v for k, v in json.load(open(os.path.join(os.path.dirname(__file__), "manual_dachser_refs.json"),
+                                                    encoding="utf-8")).items() if not k.startswith("_")}
+except (OSError, ValueError):
+    REF_OVERRIDES = {}
+
+
 def refs_of(order):
+    manual = REF_OVERRIDES.get(str(order.get("number", "")))
+    if manual:
+        return [manual]
     return [r for r in dachser_notes.refs_of(order) if REF_MIN <= len(r) <= REF_MAX]
 
 
@@ -481,6 +493,8 @@ def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None
     todo.sort(key=lambda t: (t[0] != "draft", str(t[1].get("start_date") or "") if t[0] == "open" else ""))
     for kind, x in todo:
         n = str(x["number"] if kind == "open" else x.get("draftInvoiceNumber"))
+        if n in REF_OVERRIDES and n in facts and facts[n].get("manual") != REF_OVERRIDES[n]:
+            facts.pop(n)                                   # manual reference added/changed: look it up afresh
         try:
             if kind == "open":
                 o, genobj = x, genobj_of(x["order_id"])
@@ -496,6 +510,8 @@ def build(tl, econ, orders, names, genobj_of, collection, api=None, now_utc=None
                     skipped += 1                                   # checked next run; last fact shown
                 else:
                     facts[n] = refresh(api, o, facts.get(n), now)
+                    if n in REF_OVERRIDES:
+                        facts[n]["manual"] = REF_OVERRIDES[n]
             if kind == "open":
                 rows.append(open_row(o, names, genobj, facts.get(n)))
                 pick_items.append((o, customer_of(o, names), genobj))

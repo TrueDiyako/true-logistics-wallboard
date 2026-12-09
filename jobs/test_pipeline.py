@@ -204,3 +204,19 @@ two = [{"id": "a", "delivery": "2026-12-10"}, {"id": "b", "delivery": "2026-12-2
 assert p.pick_do(two, "2026-12-19")["id"] == "b"
 assert p.pick_do(two, "2027-01-30") == ("ambiguous", 2)
 print("test_pipeline: cache, budget and dashboard 2 checks passed")
+
+# ---- manual Dachser references (manual_dachser_refs.json) replace the PO and drop an old lookup ----
+o = {"number": "9001", "name": "Some PO that Dachser doesn't have", "customer_id": "50"}
+p.REF_OVERRIDES["9001"] = "65283 # 1"
+assert p.refs_of(o) == ["65283 # 1"]
+DOS.add(("Hannover", "65283 # 1"))
+OPEN.append(dict(o, order_id="1", state="Hannover Warehouse", start_date="2026-12-10"))
+old = {"facts": {"9001": {"note": None, "t_status": T0.isoformat()}}}          # earlier lookup found nothing
+r6, _ = run(old, 10)
+assert r6["facts"]["9001"]["ref"] == "65283 # 1" and r6["facts"]["9001"]["wh"] == "Hannover"
+r7, c7 = run(r6, 20)
+assert c7 == 0, c7                                                 # looked up once, then remembered as usual
+OPEN.pop(); del p.REF_OVERRIDES["9001"]
+import json, os
+assert json.load(open(os.path.join(os.path.dirname(os.path.abspath(p.__file__)), "manual_dachser_refs.json")))["1023479"] == "65283 # 1"
+print("test_pipeline: manual reference checks passed")
