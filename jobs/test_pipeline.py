@@ -220,3 +220,16 @@ OPEN.pop(); del p.REF_OVERRIDES["9001"]
 import json, os
 assert json.load(open(os.path.join(os.path.dirname(os.path.abspath(p.__file__)), "manual_dachser_refs.json")))["1023479"] == "65283 # 1"
 print("test_pipeline: manual reference checks passed")
+
+# ---- closed + matching but not delivered yet: stays in "Out for delivery", not green (15 Dec) ----
+DELIVERED.discard("PO-GREEN")
+r8, _ = run(None, 0)
+by8 = {r["order"]: (c["stage"], r) for c in r8["columns"] for r in c["orders"]}
+assert by8["2011"][0] == "Out for delivery" and by8["2011"][1]["flag"] == "", by8["2011"]
+assert "waiting for delivery" in by8["2011"][1]["why"], by8["2011"][1]["why"]
+assert by8["2010"][1]["flag"] == "alert"                                # problems still flagged
+DELIVERED.add("PO-GREEN")
+r9, _ = run(None, 0)
+by9 = {r["order"]: (c["stage"], r) for c in r9["columns"] for r in c["orders"]}
+assert by9["2011"][0] == "Delivered / ready for invoicing" and by9["2011"][1]["flag"] == "green"
+print("test_pipeline: delivered-before-green checks passed")

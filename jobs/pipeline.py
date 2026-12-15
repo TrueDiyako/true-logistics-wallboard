@@ -12,7 +12,9 @@ Stages
                               red   = delivery note and TraceLink pick differ
                               alert = closed, but the invoice differs from pick / note, or an
                                       invoice line has price 0
-                              green = all match: the invoice just needs sending
+                              green = delivered (Dachser shipment history) and all match: the
+                                      invoice just needs sending. A closed order that isn't
+                                      delivered yet stays in "Out for delivery".
                               none  = matches, but the order is still open in TraceLink
 
 Left out: waste orders; on the invoicing side credit notes, 0,00 drafts, LVK, True Hannover
@@ -409,12 +411,20 @@ def invoice_row(draft, tl_order, genobj, fact, names):
             row["why"] = "No Dachser delivery note found"
     if zero:
         problems.append("price 0 on the invoice")
+    # Only invoice what Dachser has delivered (Marc, 15 Dec 2026): until the shipment history says
+    # delivered, a closed order stays in "Out for delivery" and is never green
+    delivered = f.get("ship") == "delivered"
+    if not delivered:
+        row["stage"] = 2
     if problems:
         row["flag"] = "alert"
         row["why"] = "; ".join(problems[:3]) + (f" (+{len(problems) - 3} more)" if len(problems) > 3 else "")
-    else:
+    elif delivered:
         row["flag"] = "green"
-        row["why"] = row["why"] or "Invoice = pick = delivery note: ready to send"
+        row["why"] = row["why"] or "Delivered; invoice = pick = delivery note: ready to send"
+    else:
+        row["why"] = row["why"] or (f"Invoice ready - waiting for delivery ({f['ship_text']})" if f.get("ship_text")
+                                    else "Invoice ready - waiting for Dachser to confirm delivery")
     return row
 
 
