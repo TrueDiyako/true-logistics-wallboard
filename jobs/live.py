@@ -9,6 +9,7 @@ Writes Redis key lk:live:
   production     dashboard 5: this week's production plan and what it covers
   weclapp        dashboard 2: weclapp orders (from 6 Oct) with no TraceLink order
   dachser_pick   dashboard 2: picked by Dachser (delivery note) but not picked in TraceLink
+  pipeline       dashboard 3: open orders by stage (TraceLink -> Dachser -> e-conomic), see pipeline.py
 """
 import datetime as dt
 import json
@@ -23,6 +24,7 @@ import common
 import credit_notes_extract as cx
 import otif_extract as ox
 import dachser_notes
+import pipeline
 import production
 import skill_usage
 import weclapp_check
@@ -217,10 +219,15 @@ class Dachser:
         return "not booked"
 
 
+HANNOVER_DOS = set()     # POs the order pipeline (last run) found as Hannover delivery orders
+
+
 def hannover_order(po):
     """True when Dachser's Hannover warehouse has a delivery order for this PO - Dachser books
     those shipments itself, so no 'Book now'. Uses the warehouse status key (DACHSER_STATUS_KEY)."""
     import dachser_notes
+    if po and po in HANNOVER_DOS:                    # already found by the order pipeline: no call needed
+        return True
     if not po or not dachser_notes.DACHSER_STATUS_KEY:
         return False
     try:
@@ -373,6 +380,10 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
 
     if orders:
         payload["status_board"] = h.section("status board", build_status_board, open_orders, names, today)
+        HANNOVER_DOS.clear()
+        for f in ((common.redis_get("lk:live") or {}).get("pipeline") or {}).get("facts", {}).values():
+            if f.get("wh") == "Hannover" and f.get("do"):
+                HANNOVER_DOS.add(f.get("ref", ""))
         payload["biggest"] = h.section("biggest orders", build_biggest, open_orders, names,
                                        order_values, genobj_of, dachser, today)
         if payload.get("biggest") is not None:
@@ -395,15 +406,24 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
     payload["emails_waiting"] = h.section("emails", emails)
     payload["ai_adoption"] = h.section("AI adoption (skill logs)", skill_usage.build,
                                        drive or skill_usage.Drive(), today)
-    # Dachser check: one call per open order with reservations (~100), so it runs every
-    # DACHSER_EVERY_MIN minutes (default 60: the :00 run); the other runs reuse the last result
+    # Order pipeline (dashboard 3) and "Picked by Dachser" (dashboard 2) share one Dachser lookup per
+    # order (pipeline.py). Each order's result is remembered between runs and Dachser is only asked
+    # what can have changed: hourly for orders starting within 14 days and for shipments, once a day
+    # for later orders, never again once delivered (8 Dec 2026: Dachser allows 1,000 calls per key a day).
+    def order_pipeline():
+        prev = (common.redis_get("lk:live") or {}).get("pipeline")
+        # tests pass a fake Dachser: then the pipeline gets no keys and makes no Dachser calls
+        api = pipeline.DachserApi() if isinstance(dachser, Dachser) else pipeline.DachserApi(pipeline.NO_KEYS)
+        return pipeline.build(tl, econ, orders, names, genobj_of, econ_collection, api=api, prev=prev,
+                              force=force_dachser)
+    if orders:
+        payload["pipeline"] = h.section("order pipeline", order_pipeline)
+
     def dachser_pick():
-        prev = (common.redis_get("lk:live") or {}).get("dachser_pick")
-        if prev and prev.get("checked_at") and not force_dachser:
-            age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(prev["checked_at"])).total_seconds()
-            if age < (DACHSER_EVERY_MIN - 10) * 60:
-                return prev
-        return dachser_notes.build(tl, orders, names, today=today)
+        pl = payload.get("pipeline") or {}
+        if "pick" not in pl:
+            raise RuntimeError("order pipeline did not run - keeping the last list")
+        return pl["pick"]
     payload["dachser_pick"] = h.section("Dachser delivery notes", dachser_pick)
     payload["weclapp"] = h.section("weclapp vs TraceLink", weclapp_check.build,
                                    weclapp or weclapp_check.Weclapp(), tl, today)
@@ -438,7 +458,7 @@ def main(tl=None, econ=None, graph=None, dachser=None, today=None, plan_source=N
     payload = {k: v for k, v in payload.items() if v is not None}
     common.keep_previous(payload, "lk:live",
                          ["status_board", "biggest", "biggest_summary", "due_not_ready", "emails_waiting", "production",
-                          "weclapp", "ai_adoption", "dachser_pick"])
+                          "weclapp", "ai_adoption", "dachser_pick", "pipeline"])
     payload["dachser_tracking"] = dachser.status
     payload["dachser_accounts"] = [k["customer"] or "unnamed key" for k in getattr(dachser, "keys", []) if k.get("ok")]
     payload["dachser_no_answer"] = getattr(dachser, "no_answer", 0)

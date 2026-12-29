@@ -233,6 +233,7 @@ r9, _ = run(None, 0)
 by9 = {r["order"]: (c["stage"], r) for c in r9["columns"] for r in c["orders"]}
 assert by9["2011"][0] == "Delivered / ready for invoicing" and by9["2011"][1]["flag"] == "green"
 print("test_pipeline: delivered-before-green checks passed")
+<<<<<<< HEAD
 
 # ---- a Dachser order that shipped before the TraceLink order existed is an earlier order (29 Dec) ----
 # Dagrofa 1023919 (created 23 Dec): rest delivery of PO 1120564733; Dachser 258-9346 shipped 9 Dec for
@@ -267,3 +268,5 @@ f2 = p.refresh(OldAndNew(), o, None, T0)
 assert f2["do"] == "258-9800" and f2.get("note") is None, f2           # the old note is not used for the new order
 assert p.REF_OVERRIDES["1023919"] == "1120564733 - rest"
 print("test_pipeline: earlier-shipment checks passed")
+=======
+>>>>>>> 4db1134db1a936febee8379a06f175c72c2f0989
