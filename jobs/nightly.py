@@ -168,6 +168,7 @@ NO_OWNER = "No owner"
 # customers the e-mail domain can't link (no e-mail in e-conomic, or another domain): {customer no.: owner}
 OWNER_BY_CUSTOMER = {}
 CLOSEOUT_FROM = "2026-10-05"     # week 41: order-closeout skill share counts credit notes from here
+CREDIT_CHECK_FROM = "2026-12-29"  # "Credits to check" (Action now) reset: only credit notes from this date show
 
 
 def customer_owners(econ):
@@ -290,15 +291,16 @@ def week_notes(weekly, rows, closeout):
     return weekly
 
 
-def credit_payload(weekly, rows, today=None):
+def credit_payload(weekly, rows, today=None, check_from=None):
     scope = [r for r in rows if not r["internal"]]
     inv = sum(w["invoices"] for w in weekly)          # headline: the whole window
     cr = sum(w["credits"] for w in weekly)
     if today:
         weekly = complete_weeks(weekly, today, key="period")
+    check_from = CREDIT_CHECK_FROM if check_from is None else check_from
     by_chain = {}
     for r in scope:
-        if r["over_credited"]:
+        if r["over_credited"] and str(r["date"])[:10] >= check_from:
             g = by_chain.setdefault(r.get("chain") or r["reverses_invoice"], {
                 "customer": r["customer"], "date": r["date"], "chain": r.get("chain", ""),
                 "reverses_invoice": r["reverses_invoice"], "net": r.get("chain_net"),

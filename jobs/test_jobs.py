@@ -295,7 +295,7 @@ def test_nightly_main_with_fakes():
     assert "shorts" in k and "dispatch" not in k
     assert r["outside_copy"] == {"count": 0, "answered": 0, "from": "2026-10-12", "pct": None, "by_person": []}   # Sep mails: before the clean slate
 
-    assert k["credit"]["headline"]["credit_pct"] == 20.0 and k["credit"]["to_check"][0]["reason"] == "credited more than invoiced"
+    assert k["credit"]["headline"]["credit_pct"] == 20.0 and k["credit"]["to_check"] == []   # before the 29 Dec reset
     assert k["credit"]["weekly"] == []                                   # W40 is the running week
 
 def test_outside_copy_counts_from_week_42_only():
@@ -316,9 +316,17 @@ def test_complete_weeks_and_credit_dedupe():
            "chain_net": -16273.0, "amount_dkk": -142000.0, "reverses_invoice": "19964"} for n, d in ((20565, "2026-09-01"), (20566, "2026-09-02"))]
     cn.append({"internal": False, "over_credited": False, "credit_note": 20550, "customer": "EUROBRANDS", "date": "2026-09-10",
                "chain": "EB51", "chain_net": 36012.19, "amount_dkk": -277000.0, "reverses_invoice": "20131"})
-    c = nightly.credit_payload([], cn)
+    c = nightly.credit_payload([], cn, check_from="")
     assert len(c["to_check"]) == 1 and c["to_check"][0]["amount_dkk"] == -284000.0 and c["to_check"][0]["chain"] == "Delivery to Stiller"
     assert c["to_check"][0]["reason"] == "credited more than invoiced" and c["to_check"][0]["date"] == "2026-09-02"
+
+def test_credits_to_check_reset_29_dec():
+    # 29 Dec: the panel was cleared; only credit notes dated from CREDIT_CHECK_FROM show (Green Heads 8 Dec drops out)
+    row = lambda n, d, cust: {"internal": False, "over_credited": True, "credit_note": n, "customer": cust, "date": d,
+                              "chain": cust, "chain_net": -10.0, "amount_dkk": -1000.0, "reverses_invoice": "1"}
+    c = nightly.credit_payload([], [row(21538, "2026-12-08", "Green Heads"), row(21800, "2026-12-29", "New")])
+    assert [x["customer"] for x in c["to_check"]] == ["New"], c["to_check"]
+    assert nightly.CREDIT_CHECK_FROM == "2026-12-29"
 
 def test_nightly_backup_skips_when_done_today():
     now = dt.datetime.now(common.UTC)
@@ -335,31 +343,36 @@ def test_nightly_backup_skips_when_done_today():
     finally:
         common.redis_get = orig
 
-def test_dachser_check_runs_hourly_and_reuses_in_between():
-    import dachser_notes
+def test_dachser_pick_comes_from_the_pipeline_lookup():
+    """Dashboard 2 uses the order pipeline's Dachser lookup (one lookup per order, 8 Dec 2026)."""
+    import pipeline
     now = dt.datetime.now(dt.timezone.utc)
-    store = {"lk:live": {"dachser_pick": {"connected": True, "count": 1, "orders": [], "checked_at": (now - dt.timedelta(minutes=30)).isoformat()}}}
-    built = []
-    o_get, o_build = common.redis_get, dachser_notes.build
+    store = {"lk:live": {"pipeline": {"facts": {"1": {"wh": "Hannover", "do": "414-1", "ref": "IOR1"}}},
+                         "dachser_pick": {"connected": True, "count": 1, "orders": [], "checked_at": now.isoformat()}}}
+    seen = []
+    o_get, o_build = common.redis_get, pipeline.build
+
+    def fake_build(*a, prev=None, force=False, **k):
+        seen.append((prev, force))
+        return {"columns": [], "facts": {}, "checked_at": now.isoformat(),
+                "pick": {"connected": True, "count": 2, "orders": [], "checked_at": now.isoformat()}}
     common.redis_get = lambda k: store.get(k)
-    dachser_notes.build = lambda tl, orders, names, today=None: built.append(1) or {"connected": True, "count": 2, "orders": [], "checked_at": now.isoformat()}
+    pipeline.build = fake_build
     kw = dict(tl=FakeTL(), econ=FakeEcon(), graph=object(), dachser=FakeDachser(), today=TODAY,
               plan_source=__import__("test_production").plan_xlsx, weclapp=__import__("test_weclapp").FakeWeclapp([__import__("test_weclapp").WECLAPP]),
               drive=__import__("test_skill_usage").FakeDrive([]))
     try:
         p, _ = live.main(**kw)
-        assert p["dachser_pick"]["count"] == 2 and built == [1]                  # 30 min old: checked (every 30 min)
-        built.clear()
-        store["lk:live"]["dachser_pick"]["checked_at"] = (now - dt.timedelta(minutes=10)).isoformat()
-        p, _ = live.main(**kw)
-        assert p["dachser_pick"]["count"] == 1 and not built                     # 10 min old: reused
-        store["lk:live"]["dachser_pick"]["checked_at"] = (now - dt.timedelta(minutes=25)).isoformat()
-        p, _ = live.main(**kw)
-        assert p["dachser_pick"]["count"] == 2 and built == [1]                  # 25 min old: next half-hour run checks
+        assert p["dachser_pick"]["count"] == 2                         # from the pipeline run
+        assert seen[0][0] == store["lk:live"]["pipeline"] and seen[0][1] is False   # last facts passed on
+        assert "IOR1" in live.HANNOVER_DOS                             # dashboard 4 reuses them too
         p, _ = live.main(force_dachser=True, **kw)
-        assert built == [1, 1]
+        assert seen[1][1] is True
+        pipeline.build = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down"))
+        p, _ = live.main(**kw)
+        assert p["dachser_pick"]["count"] == 1                         # pipeline failed: last list kept
     finally:
-        common.redis_get, dachser_notes.build = o_get, o_build
+        common.redis_get, pipeline.build = o_get, o_build
 
 # real Dachser shipments (Glostrup account 47222882, 21-23 Oct 2026)
 EB64_CANCELLED = {"id": "4969442874", "shipmentDate": "2026-10-07",
