@@ -50,13 +50,10 @@ REF_MIN, REF_MAX = 4, 35        # Dachser reference-number1 limits
 PACE_S = 0.6                    # Dachser: 1 call/second per key; two keys alternate
 RETRIES = 4
 MATCH_DAYS = 3                  # a PO on several Dachser orders: the one delivering closest to the deadline
-<<<<<<< HEAD
 STALE_DAYS = 2                  # a Dachser delivery order that shipped this many days before the TraceLink order
                                 # was created belongs to an earlier order with the same PO (Dagrofa 1023919,
                                 # 29 Dec: rest delivery of PO 1120564733 matched the 9 Dec shipment, already
                                 # invoiced as 21582) - ignored
-=======
->>>>>>> 4db1134db1a936febee8379a06f175c72c2f0989
 HORIZON_DAYS = 14               # orders starting later: Dachser is asked once a day
 RECHECK_MIN = 55                # nearer orders / shipments: at most once an hour (runs are every 30 min)
 DS_STATUS = {"WN": "sent to warehouse", "WK": "in preparation", "WB": "picking started",
@@ -298,7 +295,6 @@ def due(fact, order, now, force=False):
     return _age_min(fact.get("t_status"), now) >= RECHECK_MIN
 
 
-<<<<<<< HEAD
 def stale(do, order):
     """True when this Dachser delivery order shipped well before the TraceLink order existed."""
     try:
@@ -309,8 +305,6 @@ def stale(do, order):
     return (created - shipped).days > STALE_DAYS
 
 
-=======
->>>>>>> 4db1134db1a936febee8379a06f175c72c2f0989
 def pick_do(dos, deadline):
     """The Dachser delivery order for this TraceLink order, or ('ambiguous', n)."""
     if len(dos) == 1:
@@ -342,15 +336,11 @@ def refresh(api, order, fact, now):
         refs = refs_of(order)
         for wh in ([f["wh"]] if f.get("wh") else warehouses_for(order.get("state"))):
             for ref in refs:
-<<<<<<< HEAD
                 found = api.delivery_orders(wh, ref)
                 dos = [d for d in found if not stale(d, order)]
                 old = sorted(d["id"] for d in found if stale(d, order))
                 if old:
                     f["ignored"] = old
-=======
-                dos = api.delivery_orders(wh, ref)
->>>>>>> 4db1134db1a936febee8379a06f175c72c2f0989
                 if not dos:
                     continue
                 d = pick_do(dos, str(order.get("deadline_date") or "")[:10])
@@ -365,11 +355,8 @@ def refresh(api, order, fact, now):
                 break
         f["t_status"] = stamp
     if notes and not f.get("ambiguous"):
-<<<<<<< HEAD
         notes = {k: v for k, v in notes.items() if k not in set(f.get("ignored") or [])}
     if notes and not f.get("ambiguous"):
-=======
->>>>>>> 4db1134db1a936febee8379a06f175c72c2f0989
         key = f["do"] if f.get("do") in notes else next(iter(notes))
         f["do"] = key
         f["note"] = note_lines(notes[key]["docs"])

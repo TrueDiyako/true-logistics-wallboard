@@ -1,10 +1,6 @@
 {
   "_note": "TraceLink order number -> Dachser reference-number1, for orders whose PO doesn't match the Dachser delivery order (Order pipeline page). Added by Marc.",
   "1023479": "65283 # 1",
-<<<<<<< HEAD
   "1023631": "46652441 - NEW NEW",
   "1023919": "1120564733 - rest"
-=======
-  "1023631": "46652441 - NEW NEW"
->>>>>>> 4db1134db1a936febee8379a06f175c72c2f0989
 }
